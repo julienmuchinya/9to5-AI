@@ -84,6 +84,8 @@ export interface Candidate {
   routeBonus?: number;
   /** Matches a role the user asked for most recently (chat "focus") — goes before everything else. */
   focus?: boolean;
+  /** At one of the user's target companies: the tier's bonus (target-companies.ts TIER_BONUS). */
+  targetBonus?: number;
 }
 
 /** Priority added for the role the user just asked for: more than any freshness or fit difference. */
@@ -114,7 +116,7 @@ export function planQueue<T extends Candidate>(
   const focus = opts.focusFirst === false ? 10 : FOCUS_BONUS;
   const used: Record<string, number> = { ...(opts.appliedToday ?? {}) };
   const sorted = items
-    .map((x, i) => ({ x, i, s: x.fit + freshness(x.postedAt, now).bonus * fw + (x.userRequested ? mine : 0) + (x.routeBonus ?? 0) + (x.focus ? focus : 0) }))
+    .map((x, i) => ({ x, i, s: x.fit + freshness(x.postedAt, now).bonus * fw + (x.userRequested ? mine : 0) + (x.routeBonus ?? 0) + (x.focus ? focus : 0) + (x.targetBonus ?? 0) }))
     .sort((a, b) => b.s - a.s || a.i - b.i)
     .map((o) => o.x);
   const picked: T[] = [];

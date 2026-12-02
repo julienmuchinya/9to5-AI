@@ -1,4 +1,5 @@
 import { isGeorgia, isInState, isUsLocation, isUsRemote } from "./discovery/filters";
+import { readTargetCompanies, targetFor, TIER_FIT, type TargetCompany } from "./target-companies";
 
 export interface MatchProfile {
   skills: string[];
@@ -14,6 +15,8 @@ export interface MatchProfile {
   focus_roles?: string[];
   /** The user's own state (profile), for the "In my state" location choice. */
   home_state?: string | null;
+  /** Companies the user wants to work for: their jobs get a fit bonus (and a dream company's, any US location). */
+  target_companies?: Pick<TargetCompany, "name" | "aliases" | "kind" | "board" | "tier" | "roles">[];
 }
 
 export interface MatchPosting {
@@ -69,6 +72,7 @@ export function matchPosting(profile: MatchProfile, p: MatchPosting): MatchResul
   const minSalary = profile.min_salary ?? 0;
   const salaryTop = p.salary_max ?? p.salary_min ?? null;
   const focus = isFocusTitle(p.title, profile.focus_roles, p.description ?? "");
+  const target = targetFor(profile.target_companies, p);
 
   if (profile.excluded_companies?.some((c) => norm(c) === norm(p.company_name)))
     return { eligible: false, score: 0, reasons: ["Company excluded"] };
@@ -114,6 +118,10 @@ export function matchPosting(profile: MatchProfile, p: MatchPosting): MatchResul
     locationOk = true;
     reasons.push("US location (the role you asked for)");
   }
+  if (!locationOk && target?.tier === "dream" && usOk) {
+    locationOk = true;
+    reasons.push("US location (a dream company of yours)");
+  }
   if (!locationOk) return { eligible: false, score: 0, reasons: ["Location doesn't match your preferences"] };
 
   // Fit score.
@@ -126,7 +134,7 @@ export function matchPosting(profile: MatchProfile, p: MatchPosting): MatchResul
   const titleWords = new Set(title.split(" "));
   const inTitle = (w: string) => titleWords.has(w) || (w.length >= 5 && title.includes(w));
   let roleScore = 0;
-  for (const role of profile.target_roles ?? []) {
+  for (const role of [...(profile.target_roles ?? []), ...(target?.roles ?? [])]) {
     const words = norm(role).split(" ").filter((w) => w.length > 1 && !STOP.has(w));
     if (!words.length) continue;
     const hit = words.filter(inTitle).length / words.length;
@@ -164,6 +172,10 @@ export function matchPosting(profile: MatchProfile, p: MatchPosting): MatchResul
   if (gaOk || remoteOk) score += 5;
   // Skills on a software resume rarely appear in a field posting: the role match carries it.
   if (focus) score += 20;
+  if (target) {
+    score += TIER_FIT[target.tier];
+    reasons.unshift(`One of your target companies${target.tier === "dream" ? " (dream)" : ""}`);
+  }
   return { eligible: true, score: Math.round(Math.max(0, Math.min(100, score))), reasons };
 }
 
@@ -181,6 +193,7 @@ export function profileToMatch(u: {
   excluded_companies?: string[] | null;
   focus_roles?: string[] | null;
   state?: string | null;
+  target_companies?: unknown;
 }): MatchProfile {
   return {
     skills: [...new Set([...(u.skills ?? []), ...(u.resume_parsed?.skills ?? [])])],
@@ -194,5 +207,6 @@ export function profileToMatch(u: {
     excluded_companies: u.excluded_companies ?? [],
     focus_roles: u.focus_roles ?? [],
     home_state: u.state ?? null,
+    target_companies: readTargetCompanies(u.target_companies),
   };
 }

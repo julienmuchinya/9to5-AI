@@ -8,6 +8,7 @@ import { ResumeUpload } from "./resume-upload";
 import { SubmitButton } from "@/components/submit-button";
 import { suggestTitles } from "@/lib/v2/title-suggestions";
 import { ROLE_CATALOG } from "@/lib/v2/role-catalog";
+import { loadTargetCompanies } from "@/lib/v2/target-companies";
 
 export const dynamic = "force-dynamic";
 
@@ -43,6 +44,7 @@ export default async function ProfilePage() {
   const parsed = (p?.resume_parsed ?? {}) as { experience?: unknown[]; projects?: unknown[] };
   const roleSet = new Set(((p?.target_roles ?? []) as string[]).map((r) => r.toLowerCase()));
   const haveRole = (r: string) => roleSet.has(r.toLowerCase());
+  const companyNames = (await loadTargetCompanies(supabase, user.id).catch(() => ({ companies: [] }))).companies.map((c) => c.name);
   const suggestions = await suggestTitles(supabase, { have: (p?.target_roles ?? []) as string[], minPay: 60000 }).catch(() => []);
 
   return (
@@ -130,6 +132,21 @@ export default async function ProfilePage() {
               <input className={input} name="focus_roles" defaultValue={((p?.focus_roles ?? []) as string[]).join(", ")} placeholder="Roustabout, Field Operator, oil and gas" />
               <span className="mt-1 block text-xs text-[var(--muted)]">Also set when you tell the chat “go apply to … jobs”. Clear it to go back to normal.</span>
             </label>
+            <div className="rounded-xl border border-[var(--border)] p-3 text-sm">
+              <span className="font-medium">Target companies</span>
+              {companyNames.length ? (
+                <span className="text-[var(--muted)]">
+                  {" "}
+                  — {companyNames.slice(0, 6).join(", ")}
+                  {companyNames.length > 6 ? ` and ${companyNames.length - 6} more` : ""}
+                </span>
+              ) : (
+                <span className="text-[var(--muted)]"> — companies you want to work for: checked for new postings first, their jobs applied to first.</span>
+              )}{" "}
+              <Link href="/companies" className="text-[var(--accent-text)] underline">
+                {companyNames.length ? "Manage" : "Add companies"}
+              </Link>
+            </div>
             {suggestions.length > 0 && (
               <details className="rounded-xl border border-[var(--border)] p-3 text-sm">
                 <summary className="cursor-pointer font-medium">More titles you could apply to — entry level, pay $60K+</summary>

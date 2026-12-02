@@ -60,6 +60,7 @@ const TITLES: Record<string, string> = {
   "/chat": "Chat with agent",
   "/profile": "Profile & job types",
   "/resumes": "Resume library",
+  "/companies": "Target companies",
   "/settings": "Agent settings",
   "/accounts": "Job-site logins",
   "/account": "Account & security",
@@ -161,6 +162,7 @@ export function AppShell({ email, name = "", needs = 0, today = "", children }: 
   const ini = initials(name, email);
   const quick = [
     { label: "Resume library", href: "/resumes" },
+    { label: "Target companies", href: "/companies" },
     { label: "Interviews", href: "/applications?tab=interview" },
     { label: "Chat with agent", href: "/chat" },
   ];

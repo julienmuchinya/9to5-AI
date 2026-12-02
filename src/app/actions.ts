@@ -93,7 +93,10 @@ export async function saveAutopilot(form: FormData) {
     focus_first: form.get("focus_first") === "on",
     mine_first: form.get("mine_first") === "on",
   });
-  let { error } = await supabase.from("autopilot_settings").upsert({ ...row, tuning }, { onConflict: "user_id" });
+  // Target companies saved before migration 012 live inside tuning too: keep them.
+  const { data: prev } = await supabase.from("autopilot_settings").select("tuning").eq("user_id", user.id).maybeSingle();
+  const keptCompanies = (prev?.tuning as Record<string, unknown> | null)?.target_companies;
+  let { error } = await supabase.from("autopilot_settings").upsert({ ...row, tuning: keptCompanies ? { ...tuning, target_companies: keptCompanies } : tuning }, { onConflict: "user_id" });
   if (error && (error.code === "42703" || error.code === "PGRST204" || /tuning/.test(error.message))) ({ error } = await supabase.from("autopilot_settings").upsert(row, { onConflict: "user_id" }));
   if (error) throw new Error(`Couldn’t save autopilot settings: ${error.message}`);
   revalidatePath("/settings");

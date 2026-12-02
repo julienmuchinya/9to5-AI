@@ -16,8 +16,11 @@ import {
   fetchLever,
   fetchRemoteFeeds,
   fetchSimplify,
+  fetchSmartRecruiters,
   type Posting,
 } from "../../src/lib/v2/discovery/sources";
+import { saveTargetCompanies, targetFor, targetsOf, TIER_BONUS, type TargetCompany } from "../../src/lib/v2/target-companies";
+import { detectCompany } from "../../src/lib/v2/discovery/company-detect";
 import { verifyPosting, canAutoSubmit, AUTO_SUBMIT_OR } from "../../src/lib/v2/verify";
 import { isFocusTitle, matchPosting, type MatchProfile } from "../../src/lib/v2/match";
 import { bumpUsage, freeTierSnapshot, readUsage, repoIsPublic, SAFETY_RATIO, today } from "../../src/lib/v2/freeTier";
@@ -300,7 +303,78 @@ async function discoverWorkday(sb: SupabaseClient, roles: string[]): Promise<Pos
   return out;
 }
 
-async function discover(sb: SupabaseClient, roles: string[]): Promise<(Posting & { id: string; verification_status: string; verification_score: number })[]> {
+/**
+ * Everyone's target companies, read straight from their own careers sites before any other source: the whole
+ * Greenhouse / Lever / Ashby / SmartRecruiters board (one request each), and on Workday the newest postings plus
+ * a search for each wanted role. Postings carry the name the user gave the company, so they match it.
+ */
+async function discoverTargets(sb: SupabaseClient, targets: TargetCompany[], roles: string[]): Promise<Posting[]> {
+  const boards = new Map<string, TargetCompany>();
+  for (const c of targets) if (c.kind && c.kind !== "site" && c.kind !== "workable" && c.board) boards.set(`${c.kind}:${c.board.toLowerCase()}`, c);
+  if (!boards.size) return [];
+  const deadline = Date.now() + Number(env("TARGET_DISCOVER_MIN", "6")) * 60_000;
+  const seen = await allRows<{ source_key: string }>((from, to) =>
+    sb.from("job_postings").select("source_key").eq("source", "workday").gte("last_seen_at", new Date(Date.now() - 3 * 86400_000).toISOString()).order("id").range(from, to), 20000).catch(() => [] as { source_key: string }[]);
+  const known = new Set(seen.map((r) => r.source_key));
+  const stillListed: string[] = [];
+  const out: Posting[] = [];
+  let ok = 0;
+  for (const group of chunk([...boards.values()], 6)) {
+    if (Date.now() > deadline) break;
+    const lists = await Promise.all(
+      group.map(async (c): Promise<Posting[]> => {
+        const board = c.board!;
+        if (c.kind === "greenhouse") return fetchGreenhouse(board);
+        if (c.kind === "lever") return fetchLever(board);
+        if (c.kind === "ashby") return fetchAshby(board);
+        if (c.kind === "smartrecruiters") return fetchSmartRecruiters(board);
+        const [host, site] = board.split("/");
+        if (!host || !site) return [];
+        const wd: WorkdayBoard = { company: c.name, host, tenant: host.split(".")[0], site, sector: "services" };
+        const queries = ["", ...new Set([...c.roles, ...roles])].slice(0, 9);
+        return fetchWorkdayBoard(wd, queries, { maxAgeDays: TUNING_LIMITS.max_age_days[1], perQuery: 50, skip: (k) => (known.has(k) ? (stillListed.push(k), true) : false) });
+      })
+    );
+    lists.forEach((list, i) => {
+      if (list.length) ok++;
+      for (const p of list) out.push({ ...p, company_name: group[i].name });
+    });
+  }
+  for (const part of chunk(stillListed, 300)) await sb.from("job_postings").update({ last_seen_at: new Date().toISOString(), active: true }).in("source_key", part);
+  log(`target companies: ${boards.size} careers sites checked first (${ok} with US openings) -> ${out.length} postings (${stillListed.length} already saved)`);
+  return out;
+}
+
+/**
+ * Target companies whose careers site isn't known yet (or was last looked for over 3 days ago and not found):
+ * look again, and save what's found. A few per user per run.
+ */
+async function refreshTargets(sb: SupabaseClient, u: UserRow, s: Settings | undefined): Promise<TargetCompany[]> {
+  const list = targetsOf(u, s);
+  const stale = (c: TargetCompany) => !c.kind || (c.kind === "site" && (!c.checked_at || Date.now() - Date.parse(c.checked_at) > 3 * 86400_000));
+  const todo = list.filter(stale).slice(0, Number(env("TARGET_DETECT_PER_RUN", "8")));
+  if (!todo.length) return list;
+  let found = 0;
+  for (const c of todo) {
+    const d = await detectCompany(c.careers_url || c.link || c.name, { name: c.name, timeoutMs: 8000 }).catch(() => null);
+    c.checked_at = new Date().toISOString();
+    if (!d) continue;
+    if (d.kind !== "site" || !c.kind) {
+      Object.assign(c, { careers_url: d.careers_url ?? c.careers_url, kind: d.kind, board: d.board, detected: d.note });
+      if (d.kind !== "site") found++;
+    }
+  }
+  const err = await saveTargetCompanies(sb, u.id, list);
+  log(`  target companies: looked for ${todo.length} careers site(s), found ${found}${err ? " (not saved)" : ""}`);
+  return list;
+}
+
+async function discover(sb: SupabaseClient, roles: string[], targets: TargetCompany[] = []): Promise<(Posting & { id: string; verification_status: string; verification_score: number })[]> {
+  // Target companies first, on their own (so the other sources can't crowd them out of the time).
+  const targeted = await discoverTargets(sb, targets, roles).catch((e) => {
+    log(`target companies failed: ${(e as Error).message.slice(0, 120)}`);
+    return [] as Posting[];
+  });
   const [interns, newGrad, remote, workday] = await Promise.all([fetchSimplify("internships"), fetchSimplify("new_grad"), fetchRemoteFeeds(), discoverWorkday(sb, roles)]);
   log(`simplify internships=${interns.length} new_grad=${newGrad.length} remote_feeds=${remote.length} workday=${workday.length}`);
 
@@ -335,7 +409,7 @@ async function discover(sb: SupabaseClient, roles: string[]): Promise<(Posting &
   log(`company boards: ${slice.length}/${boards.length} scanned this run → ${boardPostings.length} STEM US postings`);
 
   const all = new Map<string, Posting>();
-  for (const p of [...workday, ...simplifyAll, ...boardPostings, ...remote]) if (!all.has(p.source_key)) all.set(p.source_key, p);
+  for (const p of [...targeted, ...workday, ...simplifyAll, ...boardPostings, ...remote]) if (!all.has(p.source_key)) all.set(p.source_key, p);
   const postings = [...all.values()];
 
   // Job-board links → the employer's real application page when the board shows it (The Muse etc.),
@@ -454,6 +528,8 @@ interface UserRow {
   inbox_host?: string | null;
   inbox_password_enc?: string | null;
   inbox_error?: string | null;
+  /** Target companies (migration 012; before it, autopilot_settings.tuning.target_companies). */
+  target_companies?: unknown;
 }
 interface Settings {
   user_id: string;
@@ -479,8 +555,11 @@ function toMatchProfile(u: UserRow): MatchProfile {
     excluded_companies: u.excluded_companies ?? [],
     focus_roles: u.focus_roles ?? [],
     home_state: u.state,
+    target_companies: TARGETS.get(u.id) ?? [],
   };
 }
+/** Each user's target companies for this run (set in main, after their careers sites were looked up). */
+const TARGETS = new Map<string, TargetCompany[]>();
 
 async function matchUser(
   sb: SupabaseClient,
@@ -638,8 +717,13 @@ async function applyForUser(sb: SupabaseClient, u: UserRow, s: Settings, browser
     .order("created_at", { ascending: false })
     .limit(1000);
 
-  type Item = { appId?: string; job: JobRow; company: string; fit: number; postedAt: string | null; userRequested: boolean; routeBonus: number; focus: boolean };
+  type Item = { appId?: string; job: JobRow; company: string; fit: number; postedAt: string | null; userRequested: boolean; routeBonus: number; focus: boolean; targetBonus?: number };
   const isFocus = (j: JobRow) => isFocusTitle(j.title, u.focus_roles, j.job_postings.description ?? "");
+  const targets = TARGETS.get(u.id) ?? [];
+  const targetBonus = (j: JobRow) => {
+    const t = targetFor(targets, { company_name: j.company_name });
+    return t ? TIER_BONUS[t.tier] : 0;
+  };
   const items: Item[] = [];
   const queuedInfo = new Map((queued ?? []).map((q) => [q.job_id as string, { id: q.id as string, byUser: q.requested_by === "user" || q.requested_by === "chat", at: q.created_at as string }]));
   const queuedJobs: JobRow[] = [];
@@ -699,7 +783,7 @@ async function applyForUser(sb: SupabaseClient, u: UserRow, s: Settings, browser
       if (!dryRun) await sb.from("applications").update({ status: "needs_user", error: `The agent stopped trying this site (${verdict.reason}) — open it and apply yourself` }).eq("id", info.id);
       continue;
     }
-    items.push({ appId: info.id, job: j, company: j.company_name, fit: j.fit_score ?? 50, postedAt: j.job_postings.posted_at, userRequested: info.byUser, routeBonus: judgeRoute(learned, j.job_postings.apply_url || j.job_postings.url).bonus, focus: isFocus(j) });
+    items.push({ appId: info.id, job: j, company: j.company_name, fit: j.fit_score ?? 50, postedAt: j.job_postings.posted_at, userRequested: info.byUser, routeBonus: judgeRoute(learned, j.job_postings.apply_url || j.job_postings.url).bonus, focus: isFocus(j), targetBonus: targetBonus(j) });
   }
   if (staleClosed) {
     result.stale_skipped = staleClosed;
@@ -714,7 +798,38 @@ async function applyForUser(sb: SupabaseClient, u: UserRow, s: Settings, browser
       bump("route_skipped");
       continue;
     }
-    items.push({ job: j, company: j.company_name, fit: j.fit_score ?? 50, postedAt: j.job_postings.posted_at, userRequested: false, routeBonus: verdict.bonus, focus: isFocus(j) });
+    items.push({ job: j, company: j.company_name, fit: j.fit_score ?? 50, postedAt: j.job_postings.posted_at, userRequested: false, routeBonus: verdict.bonus, focus: isFocus(j), targetBonus: targetBonus(j) });
+  }
+  // Target companies: their matches count even a little under your minimum fit, and the newest 1,000 above
+  // may not include them, so they're fetched by name.
+  const targetNames = [...new Set(targets.flatMap((c) => [c.name, ...(c.aliases ?? [])]))];
+  if (targetNames.length) {
+    const inPool = new Set(items.map((x) => x.job.id));
+    let added = 0;
+    for (const part of chunk(targetNames, 40)) {
+      const { data: tJobs } = await sb
+        .from("jobs")
+        .select(JOB_COLS)
+        .eq("user_id", u.id)
+        .eq("dismissed", false)
+        .in("company_name", part)
+        .gte("fit_score", Math.max(40, minFit - 10))
+        .eq("job_postings.verification_status", "verified")
+        .order("created_at", { ascending: false })
+        .limit(500);
+      for (const j of (tJobs ?? []) as unknown as JobRow[]) {
+        if (inPool.has(j.id) || taken.has(j.id) || old(j.job_postings.posted_at)) continue;
+        const url = j.job_postings.apply_url || j.job_postings.url;
+        const auto = canAutoSubmit({ ats: j.job_postings.ats, verification_status: j.job_postings.verification_status, apply_url: j.job_postings.apply_url, url: j.job_postings.url }) || (WORKDAY_ON && /myworkday(jobs|site)\.com/i.test(url)) || (j.job_postings.ats === "other" && !ACCOUNT_SITES.test(url) && !needsAccountSite(url) && !/smartrecruiters\.com/i.test(url));
+        if (!auto) continue;
+        const verdict = judgeRoute(learned, url);
+        if (verdict.skip) continue;
+        inPool.add(j.id);
+        items.push({ job: j, company: j.company_name, fit: j.fit_score ?? 50, postedAt: j.job_postings.posted_at, userRequested: false, routeBonus: verdict.bonus, focus: isFocus(j), targetBonus: targetBonus(j) });
+        added++;
+      }
+    }
+    if (added) log(`  ${added} more job(s) at your target companies`);
   }
   // Jobs on employers' own careers sites (and other sites without a dedicated filler): the agent opens them and
   // follows "Apply" (resolve-apply.ts). A slice per run, after the known sites (each look costs ~10 s).
@@ -734,7 +849,7 @@ async function applyForUser(sb: SupabaseClient, u: UserRow, s: Settings, browser
       const url = j.job_postings.apply_url || j.job_postings.url;
       if (taken.has(j.id) || old(j.job_postings.posted_at) || ACCOUNT_SITES.test(url) || needsAccountSite(url) || /smartrecruiters\.com/i.test(url)) continue;
       if (canAutoSubmit({ ats: j.job_postings.ats, verification_status: j.job_postings.verification_status, apply_url: j.job_postings.apply_url, url: j.job_postings.url })) continue; // already in the pool above
-      items.push({ job: j, company: j.company_name, fit: (j.fit_score ?? 50) - 10, postedAt: j.job_postings.posted_at, userRequested: false, routeBonus: 0, focus: isFocus(j) });
+      items.push({ job: j, company: j.company_name, fit: (j.fit_score ?? 50) - 10, postedAt: j.job_postings.posted_at, userRequested: false, routeBonus: 0, focus: isFocus(j), targetBonus: targetBonus(j) });
       added++;
     }
     if (added) log(`  ${added} job(s) on employers' own sites to try (the agent follows their Apply button)`);
@@ -752,6 +867,11 @@ async function applyForUser(sb: SupabaseClient, u: UserRow, s: Settings, browser
   // Freshest + best-fitting first; at most COMPANY_CAP per company per day.
   const { picked, skippedForCompanyCap } = planQueue(unique, { appliedToday: perCompanyToday, perCompany: COMPANY_CAP, freshWeight: freshWeight(tune.order), focusFirst: tune.focus_first, mineFirst: tune.mine_first });
   const focusCount = picked.filter((x) => x.focus).length;
+  const targetCount = picked.filter((x) => x.targetBonus).length;
+  if (targets.length) {
+    log(`  target companies (${targets.length}): ${targetCount} matching job(s) go first`);
+    result.target_company_jobs = targetCount;
+  }
   if (u.focus_roles?.length) {
     log(`  focus (${u.focus_roles.join(", ")}): ${focusCount} matching job(s) go first`);
     result.focus_jobs = focusCount;
@@ -1302,9 +1422,16 @@ async function main() {
   const roles = [...new Set([...focusRoles, ...all.flatMap((u) => u.target_roles ?? [])].map((r) => r.trim()).filter(Boolean))];
   setWantedRoles(roles);
   CLAIMS = !(await sb.from("applications").select("applying_until").limit(1)).error;
-  log(`${RUN_MODE === "user" ? "your own run (Run now / chat)" : "scheduled run"} — ${CLAIMS ? "runs claim each job, so they never overlap" : "run migration 010 to let both kinds of run share the queue"}`);
-  const fresh = env("DISCOVER", "true") === "false" ? [] : await discover(sb, roles);
   const settingsBy = new Map((settings ?? []).map((s) => [s.user_id as string, s as Settings]));
+  // Target companies: find careers sites not known yet, then they are checked before every other source.
+  for (const u of all) {
+    const s = settingsBy.get(u.id);
+    if (s?.emergency_stop) continue;
+    TARGETS.set(u.id, await refreshTargets(sb, u, s).catch(() => targetsOf(u, s)));
+  }
+  const allTargets = [...TARGETS.values()].flat();
+  log(`${RUN_MODE === "user" ? "your own run (Run now / chat)" : "scheduled run"} — ${CLAIMS ? "runs claim each job, so they never overlap" : "run migration 010 to let both kinds of run share the queue"}`);
+  const fresh = env("DISCOVER", "true") === "false" ? [] : await discover(sb, roles, allTargets);
 
   let browser: import("playwright").Browser | null = null;
   for (const u of (users ?? []) as UserRow[]) {

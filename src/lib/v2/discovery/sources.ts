@@ -375,6 +375,51 @@ export async function fetchRemoteFeeds(): Promise<Posting[]> {
   return out.filter(keepPosting);
 }
 
+interface SrJob {
+  id: string;
+  name: string;
+  releasedDate?: string;
+  company?: { identifier?: string; name?: string };
+  location?: { city?: string; region?: string; country?: string; remote?: boolean; fullLocation?: string };
+  experienceLevel?: { label?: string };
+}
+
+/**
+ * A company's US jobs on SmartRecruiters (public postings API, no key). Used for target companies whose careers
+ * site runs there. No descriptions in the list (one request per job), so the title and place carry the match.
+ */
+export async function fetchSmartRecruiters(company: string, max = 300): Promise<Posting[]> {
+  const out: Posting[] = [];
+  for (let offset = 0; offset < max; offset += 100) {
+    const data = await getJson<{ content?: SrJob[]; totalFound?: number }>(
+      `https://api.smartrecruiters.com/v1/companies/${encodeURIComponent(company)}/postings?country=us&limit=100&offset=${offset}`
+    );
+    const rows = data?.content ?? [];
+    for (const j of rows) {
+      const loc = j.location?.fullLocation || [j.location?.city, j.location?.region, "United States"].filter(Boolean).join(", ");
+      const url = `https://jobs.smartrecruiters.com/${encodeURIComponent(company)}/${j.id}`;
+      out.push(
+        finish({
+          source: "smartrecruiters",
+          source_key: `smartrecruiters:${company}:${j.id}`,
+          company_name: j.company?.name || company,
+          title: j.name,
+          level: detectLevel(j.name, j.experienceLevel?.label ?? ""),
+          locations: [/united states|\bus\b|usa/i.test(loc) || (j.location?.country ?? "").toLowerCase() === "us" ? loc : `${loc}, United States`],
+          is_remote: Boolean(j.location?.remote),
+          url,
+          apply_url: url,
+          ats: "other",
+          ats_board: company,
+          posted_at: j.releasedDate,
+        })
+      );
+    }
+    if (rows.length < 100 || offset + 100 >= (data?.totalFound ?? 0)) break;
+  }
+  return out.filter(keepPosting);
+}
+
 /** Company job boards found in the Simplify lists — the agent discovers companies itself. */
 export function boardsFrom(postings: Posting[]): { ats: "greenhouse" | "lever" | "ashby"; board: string }[] {
   const seen = new Map<string, { ats: "greenhouse" | "lever" | "ashby"; board: string }>();
