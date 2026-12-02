@@ -94,4 +94,34 @@ describe("reading real form markup", () => {
       <label for="s2">Start Date</label><select id="s2"><option>Year...</option><option>2026</option></select>`);
     expect(f.map((x) => x.label)).toEqual(["Education — Start Date (month)", "Education — Start Date (year)"]);
   });
+
+  it("the whole question: description text shown with it is kept (not only the short label)", async () => {
+    const f = await read(`
+      <div class="field"><label for="w">Why are you interested?</label>
+        <div class="field-description">Please include the role you want, your shift availability, and when you can start.</div>
+        <textarea id="w"></textarea></div>
+      <div class="field"><label for="n">Full name</label><input id="n"></div>`);
+    expect(f[0].label).toBe("Why are you interested?");
+    expect(f[0].help).toBe("Please include the role you want, your shift availability, and when you can start.");
+    expect(f[1].help).toBeUndefined();
+  });
+
+  it("aria-describedby text, and a radio question's paragraph, become part of the question", async () => {
+    const f = await read(`
+      <div class="q"><label for="c">Certifications</label><input id="c" aria-describedby="c-hint c-err"><span id="c-hint">List each one with its expiry date</span><span id="c-err" class="error">Required</span></div>
+      <fieldset><legend>Background check</legend><p>A background check and drug screen are required before your first day. Do you consent?</p>
+        <label><input type="radio" name="bg" value="Yes">Yes</label><label><input type="radio" name="bg" value="No">No</label></fieldset>`);
+    expect(f[0].help).toBe("List each one with its expiry date");
+    expect(f[1].label).toBe("Background check");
+    expect(f[1].help).toMatch(/^A background check and drug screen are required before your first day\. Do you consent\?$/);
+    expect(f[1].options).toEqual(["Yes", "No"]);
+  });
+
+  it("another question's description is never borrowed", async () => {
+    const f = await read(`<div class="row">
+      <div class="field"><label for="a">City</label><input id="a"></div>
+      <div class="field"><label for="b">Years of experience</label><p class="help">Count paid work only</p><input id="b"></div></div>`);
+    expect(f[0].help).toBeUndefined();
+    expect(f[1].help).toBe("Count paid work only");
+  });
 });

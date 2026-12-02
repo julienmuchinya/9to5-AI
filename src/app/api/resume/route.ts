@@ -145,6 +145,17 @@ export async function GET(req: Request) {
   const auth = await apiUser();
   if (!auth) return NextResponse.json({ error: "Not signed in" }, { status: 401 });
   const params = new URL(req.url).searchParams;
+  // GET /api/resume?app=<application id> → the exact resume that was sent with that application.
+  const appId = params.get("app");
+  if (appId) {
+    if (!/^[0-9a-f-]{36}$/i.test(appId)) return NextResponse.json({ error: "Bad id" }, { status: 400 });
+    const { data: app } = await auth.supabase.from("applications").select("answers").eq("id", appId).eq("user_id", auth.user.id).maybeSingle();
+    const path = (app?.answers as { __resume?: { path?: string } } | null)?.__resume?.path;
+    if (!path || !path.startsWith(`${auth.user.id}/`) || path.includes("..")) return NextResponse.json({ error: "No resume was recorded for this application" }, { status: 404 });
+    const { data } = await auth.supabase.storage.from("resumes").createSignedUrl(path, 60);
+    if (!data?.signedUrl) return NextResponse.json({ error: "That resume file isn’t in your library any more" }, { status: 404 });
+    return NextResponse.redirect(data.signedUrl);
+  }
   const id = params.get("id") ?? "main";
   if (!validId(id)) return NextResponse.json({ error: "Bad id" }, { status: 400 });
   if (params.get("preview")) {

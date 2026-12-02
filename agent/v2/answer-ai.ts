@@ -13,7 +13,8 @@ export interface AnswerContext {
   facts: Record<string, unknown>;
   /** Second try for required questions left blank: no nulls allowed except uploads / secrets. */
   strict?: boolean;
-  questions: { id: string; question: string; type: string; options: string[]; required: boolean }[];
+  /** `details`: the description / instructions shown with the question, beyond its label. */
+  questions: { id: string; question: string; details?: string; type: string; options: string[]; required: boolean }[];
 }
 
 /** Salary to state when a form needs a number: the user's own answer, else 90,000/yr (≈ $45/h). */
@@ -48,6 +49,7 @@ HOW TO ANSWER:
 - Demographic / EEO (gender, race, veteran, disability, orientation): saved_answers if present, else the decline option.
 HARD LIMITS: never claim a degree, certification, licence, security clearance, employer, job title, GPA or class rank that isn't in the facts (GPA not in the facts → null); never answer criminal-history questions beyond saved_answers.
 NEVER provide, invent or repeat: a Social Security number, tax ID, bank / routing / card numbers, passport / driver's licence / ID numbers, date of birth, or any password or PIN — return null for those questions (the applicant fills them in personally).
+Each question's "details" (when present) is the rest of the question as the form shows it — follow what it asks.
 FORMAT: select/radio/combobox → one of the listed options EXACTLY. "checkboxes" → listed options, comma separated. checkbox → "yes" or "no". Only return null when the question needs a file/video upload, one of the secrets above, or a personal fact that truly can't be inferred (e.g. a referrer's name).${ctx.strict ? `
 THIS IS THE SECOND TRY: these REQUIRED questions were left blank and the application cannot be sent without them. Use common sense and the rules above to give the most reasonable answer for every one of them — a null here sends the application back to the applicant. For a choice question pick the closest listed option; for "have you / are you / were you" questions about things not shown in the facts, the answer is No.` : ""}
 FACTS: ${JSON.stringify(ctx.facts)}

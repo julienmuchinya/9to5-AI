@@ -582,6 +582,33 @@ export async function markApplied(appId: string) {
 
 const TRACK_STATUSES = ["submitted", "received", "under_review", "screening", "interview", "offer", "rejected", "withdrawn"];
 
+/**
+ * Applications → "Check inbox now": reads your connected inbox right away (the same scan the agent runs) instead of
+ * waiting for GitHub to start the next scheduled run, which can be many hours late. Kept under the page's time limit.
+ */
+export async function checkInboxNow() {
+  const { user } = await requireUser();
+  const done = (m: string) => redirect(`/applications?tab=all&msg=${encodeURIComponent(m)}`);
+  const { serviceClient } = await import("@/lib/v2/session");
+  const db = serviceClient();
+  const { data: u } = await db.from("profiles").select("id,inbox_email,inbox_host,inbox_password_enc,inbox_last_scan_at,inbox_error").eq("id", user.id).maybeSingle();
+  if (!u?.inbox_email || !u.inbox_password_enc) done("Connect your inbox in Settings first — that's where interview and rejection emails are read from.");
+  // One check every 2 minutes is plenty (and keeps Gmail's rate limit happy).
+  if (u!.inbox_last_scan_at && Date.now() - Date.parse(u!.inbox_last_scan_at) < 2 * 60_000) done("Your inbox was checked less than 2 minutes ago — nothing newer to read yet.");
+  const { scanInbox } = await import("../../agent/v2/inbox");
+  const out = await scanInbox(db, u as never, () => {}, { maxMessages: 150, deadlineMs: 40_000, recheck: false, aiPerScan: 4 }).catch(() => ({ error: 1 }) as Record<string, number>);
+  revalidatePath("/applications");
+  revalidatePath("/dashboard");
+  const { data: after } = await db.from("profiles").select("inbox_error").eq("id", user.id).maybeSingle();
+  if (after?.inbox_error) done(`Couldn't read your inbox: ${after.inbox_error}`);
+  const labels: Record<string, string> = { received: "confirmed received", under_review: "in review", screening: "screening", interview: "interview", offer: "offer", rejected: "rejected" };
+  const parts = Object.entries(out)
+    .filter(([k, n]) => labels[k] && n > 0)
+    .map(([k, n]) => `${n} ${labels[k]}`);
+  const tail = out.partial ? " More emails are left — press it again, or the next run reads them." : "";
+  done(parts.length ? `Inbox checked: ${parts.join(", ")}.${tail}` : `Inbox checked — no new replies from employers about your applications.${tail}`);
+}
+
 /** Manual status change from the Applications page (e.g. a recruiter called you). */
 export async function setApplicationStatus(appId: string, form: FormData) {
   const { supabase, user } = await requireUser();

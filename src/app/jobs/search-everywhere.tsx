@@ -7,6 +7,7 @@ import { requireUser } from "@/lib/v2/session";
 import { Badge, CompanyMark, Emphasis, FitBadge, buttonCls } from "@/components/ui";
 import { PendingButton } from "./pending-button";
 import { ago } from "@/lib/v2/priority";
+import { stateLabel } from "@/lib/v2/overview";
 import { agentCanSubmit } from "@/lib/v2/verify";
 import { jobBrief } from "@/lib/v2/job-brief";
 import { parseSalary } from "@/lib/v2/discovery/filters";
@@ -41,6 +42,8 @@ type Result = {
   description: string | null;
   mineId?: string;
   appStatus?: string;
+  /** Your application for this job, when there is one (opens it in Applications). */
+  appId?: string;
 };
 
 const SRC: Record<string, string> = { remotive: "Remotive", jobicy: "Jobicy", himalayas: "Himalayas", usajobs: "USAJOBS", workday: "Employer site", db: "Found by the agent" };
@@ -182,14 +185,21 @@ export async function SearchEverywhere({
   for (const j of minePosting ?? []) jobByKey.set(`db:${j.posting_id}`, j.id as string);
   for (const j of mineLive ?? []) jobByKey.set(j.idempotency_key as string, j.id as string);
   const jobIds = [...jobByKey.values()];
-  const { data: apps } = jobIds.length ? await supabase.from("applications").select("job_id,status").eq("user_id", user.id).in("job_id", jobIds) : { data: [] };
-  const appByJob = new Map((apps ?? []).map((a) => [a.job_id as string, a.status as string]));
+  const { data: apps } = jobIds.length ? await supabase.from("applications").select("id,job_id,status").eq("user_id", user.id).in("job_id", jobIds) : { data: [] };
+  const appByJob = new Map((apps ?? []).map((a) => [a.job_id as string, { status: a.status as string, id: a.id as string }]));
   for (const r of results) {
     r.mineId = jobByKey.get(r.key);
-    if (r.mineId) r.appStatus = appByJob.get(r.mineId);
+    const a = r.mineId ? appByJob.get(r.mineId) : undefined;
+    if (a) {
+      r.appStatus = a.status;
+      r.appId = a.id;
+    }
   }
+  // Jobs you already applied to (or queued) are kept apart from the new ones, not mixed into the results.
+  const fresh = results.filter((r) => !r.appStatus);
+  const mine = results.filter((r) => r.appStatus);
 
-  const selected = results.find((r) => r.key === pick) ?? results[0] ?? null;
+  const selected = results.find((r) => r.key === pick) ?? fresh[0] ?? results[0] ?? null;
   const picked = Boolean(pick && selected?.key === pick);
   const sep = base.includes("?") ? "&" : "?";
   const hrefFor = (k: string) => `${base}${sep}pick=${encodeURIComponent(k)}`;
@@ -201,7 +211,8 @@ export async function SearchEverywhere({
           Everywhere, for <Emphasis text={`*“${term}”*`} />
         </h2>
         <p className="kicker">
-          {results.length} result{results.length === 1 ? "" : "s"} · {results.filter((r) => r.source === "db").length} collected by the agent, {results.filter((r) => r.source !== "db").length} live
+          {fresh.length} new job{fresh.length === 1 ? "" : "s"} · {fresh.filter((r) => r.source === "db").length} collected by the agent, {fresh.filter((r) => r.source !== "db").length} live
+          {mine.length ? ` · ${mine.length} you already applied to, listed separately` : ""}
         </p>
       </div>
       <p className="mt-2 max-w-3xl text-sm text-[var(--muted)]">
@@ -218,10 +229,11 @@ export async function SearchEverywhere({
           <form id={PICK_FORM} action={applySearchResults}>
             <input type="hidden" name="term" value={term} />
             <input type="hidden" name="back" value={base} />
-            <PickBar formId={PICK_FORM} total={results.filter((r) => !r.appStatus).length} />
+            <PickBar formId={PICK_FORM} total={fresh.length} />
           </form>
-          <ul aria-label="Search results">
-            {results.map((r) => {
+          {fresh.length === 0 && <p className="border-b border-[var(--border)] px-4 py-6 text-sm text-[var(--muted)]">Every job found for “{term}” is one you already applied to or queued — they’re listed below.</p>}
+          <ul aria-label="New jobs">
+            {fresh.map((r) => {
               const isSel = selected?.key === r.key;
               const age = r.posted_label ?? ago(r.posted_at);
               return (
@@ -253,6 +265,33 @@ export async function SearchEverywhere({
               );
             })}
           </ul>
+          {mine.length > 0 && (
+            <details className="border-b border-[var(--border)]" open={fresh.length === 0}>
+              <summary className="flex min-h-[48px] cursor-pointer items-center justify-between gap-3 bg-[var(--hover)] px-4 text-sm font-semibold">
+                <span>Already in your applications ({mine.length})</span>
+                <Link href={`/applications?tab=all&q=${encodeURIComponent(term)}`} className="text-xs font-normal underline underline-offset-4">
+                  Search your applications for “{term}” →
+                </Link>
+              </summary>
+              <ul aria-label="Jobs you already applied to">
+                {mine.map((r) => {
+                  const st = stateLabel(r.appStatus ?? "");
+                  return (
+                    <li key={r.key} className="flex items-center gap-3 border-t border-[var(--border)] px-4 py-3">
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-sm font-semibold">{r.title}</span>
+                        <span className="block truncate text-xs text-[var(--muted)]">{r.company}</span>
+                      </span>
+                      <Badge variant={st.tone}>{st.label}</Badge>
+                      <Link href={r.appId ? `/applications?tab=all&app=${r.appId}` : "/applications?tab=all"} className="shrink-0 text-xs font-semibold underline underline-offset-4">
+                        Open ↗
+                      </Link>
+                    </li>
+                  );
+                })}
+              </ul>
+            </details>
+          )}
           </div>
           {selected && <ResultBrief r={selected} term={term} back={hrefFor(selected.key)} listHref={base} picked={picked} />}
         </div>
@@ -329,7 +368,7 @@ async function ResultBrief({ r, term, back, listHref, picked }: { r: Result; ter
 
       <div className="mt-6 flex flex-wrap gap-2">
         {r.appStatus && r.mineId ? (
-          <Link href={`/applications?tab=all`} className={buttonCls("primary")}>
+          <Link href={r.appId ? `/applications?tab=all&app=${r.appId}` : `/applications?tab=all`} className={buttonCls("primary")}>
             Already applied / queued — see Applications ↗
           </Link>
         ) : (

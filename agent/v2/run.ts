@@ -6,7 +6,7 @@
  * Optional: DISCOVER=false, APPLY=false, APPLY_DRY_RUN=true, BOARD_BATCH=40, ONLY_USER=<uuid>
  */
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
-import { mkdirSync, mkdtempSync, writeFileSync } from "fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import {
@@ -773,6 +773,8 @@ async function applyForUser(sb: SupabaseClient, u: UserRow, s: Settings, browser
   let submittedThisRun = 0;
   /** Tailored copies made this run, by resume + job title: similar jobs reuse one instead of a new AI resume each. */
   const tailoredCache = new Map<string, { path: string; focus: string | null }>();
+  /** Tailored PDFs already kept in storage this run (local file → storage path), so a reused copy is uploaded once. */
+  const sentCopies = new Map<string, string>();
   /** CAPTCHAs per site host in this run (2 → the whole site pauses). */
   const captchaByHost: Record<string, number> = {};
   let memory: AppAnswers = cleanMemory({ ...(u.answer_memory ?? {}) } as Record<string, string>);
@@ -1159,12 +1161,38 @@ async function applyForUser(sb: SupabaseClient, u: UserRow, s: Settings, browser
       await sb.from("jobs").update({ dismissed: true }).eq("id", job.id);
       await sb.from("agent_logs").insert({ user_id: u.id, level: "warn", message: `Blocked a suspicious application form (${job.company_name}): it ${r.suspicious}. Nothing was filled in or sent.`, metadata: { area: "security" } });
     }
+    // The exact resume that went out (answers.__resume), so Applications can show and open it: your own PDF by its
+    // path, or the tailored copy saved under <user>/sent/ (made for this job, so it exists nowhere else).
+    let sentResume: { path: string; label: string; tailored: boolean; focus: string | null; at: string } | null = null;
+    if (r.status === "submitted" && !dryRun) {
+      const tailored = Boolean(focus && /\btailored ·/.test(focus));
+      const label = entry?.label ?? "Main resume";
+      if (tailored) {
+        if (!sentCopies.has(resumePath)) {
+          const key = `${u.id}/sent/${job.id}.pdf`;
+          const up = await sb.storage
+            .from("resumes")
+            .upload(key, readFileSync(resumePath), { contentType: "application/pdf", upsert: true })
+            .catch((e: Error) => ({ error: e }));
+          if (!up.error) sentCopies.set(resumePath, key);
+          else log(`  couldn't keep a copy of the tailored resume: ${String(up.error.message ?? up.error).slice(0, 120)}`);
+        }
+        const key = sentCopies.get(resumePath);
+        if (key) sentResume = { path: key, label: `${label} — tailored for this job`, tailored: true, focus, at: new Date().toISOString() };
+      } else {
+        const own = entry?.path && originals.get(entry.path) === resumePath ? entry.path : u.resume_path;
+        if (own) sentResume = { path: own, label: own === entry?.path ? label : "Main resume", tailored: false, focus, at: new Date().toISOString() };
+      }
+    }
     await save({
       ...base,
       status,
       error: r.status === "submitted" ? null : detail,
       // answers.__form: the whole form in order, so Needs you can show (and let you edit) every question.
-      answers: r.form?.length && status === "needs_user" ? { ...(r.answers ?? {}), __form: r.form } : (r.answers ?? {}),
+      answers:
+        r.form?.length && status === "needs_user"
+          ? { ...(r.answers ?? {}), __form: r.form }
+          : { ...(r.answers ?? {}), ...(sentResume ? { __resume: sentResume } : {}) },
       // Also after the third failed try (status becomes needs_user): the questions it was stuck on, with their choices.
       pending_questions: status === "needs_user" && r.pending?.length ? r.pending : null,
       submitted_at: r.status === "submitted" ? new Date().toISOString() : null,
@@ -1293,6 +1321,9 @@ async function main() {
     if (skip) {
       log(`user ${u.id.slice(0, 8)} skipped: ${skip}`);
       await sb.from("agent_logs").insert({ user_id: u.id, level: "warn", message: `Agent skipped your account: ${skip}`, metadata: { area: "agent" } });
+      // Paused (or no resume yet) only stops applying: replies from employers still update your applications.
+      if (s && !s.emergency_stop && env("INBOX", "true") !== "false")
+        await scanInbox(sb, u as never, (m) => log(m)).catch((e) => log(`inbox ${u.id.slice(0, 8)} failed: ${(e as Error).message.slice(0, 160)}`));
       continue;
     }
     if (!s) continue;
@@ -1301,6 +1332,13 @@ async function main() {
     const { data: run } = await sb.from("agent_runs").insert({ user_id: u.id, status: "running", mock_mode: false }).select("id").single();
     const summary: Record<string, unknown> = {};
     try {
+      // Inbox first (a minute or two): interview / screening / rejection emails update your applications on every
+      // run, even when applying below runs out of time, is cut off by the job timeout, or fails.
+      if (env("INBOX", "true") !== "false")
+        summary.inbox = await scanInbox(sb, u as never, (m) => log(m)).catch((e) => {
+          log(`inbox ${u.id.slice(0, 8)} failed: ${(e as Error).message.slice(0, 160)}`);
+          return { error: 1 };
+        });
       summary.matched = await matchUser(sb, u, fresh, lastRun?.started_at ?? null);
       if (env("APPLY", "true") !== "false" && s.auto_submit_enabled) {
         if (!browser) {
@@ -1309,7 +1347,6 @@ async function main() {
         }
         summary.applications = await applyForUser(sb, u, s, browser);
       }
-      if (env("INBOX", "true") !== "false") summary.inbox = await scanInbox(sb, u as never, (m) => log(m));
       if (env("APPLY_DRY_RUN") !== "true") summary.email = await sendRunDigest(sb, u as never, { manual: MANUAL, since: new Date(startedAt), log }).catch(() => "skipped");
       await sb.from("agent_runs").update({ status: "completed", ended_at: new Date().toISOString(), summary }).eq("id", run?.id);
       await sb.from("agent_logs").insert({ user_id: u.id, run_id: run?.id, level: "info", message: "Agent run completed", metadata: { area: "agent", ...summary } });

@@ -62,7 +62,7 @@ export async function answerWaitingQuestions(
         answerPrompt({
           name: ctx.name,
           facts: { ...ctx.facts, saved_answers: scrubFacts(ctx.answers), preferences: salaryFacts(ctx.answers, ctx.custom) },
-          questions: batch.map(([k, q], n) => ({ id: `q${n}`, question: q.label, type: q.kind, options: (q.options ?? []).slice(0, 40), required: true })),
+          questions: batch.map(([k, q], n) => ({ id: `q${n}`, question: q.label, ...(q.help ? { details: q.help.slice(0, 600) } : {}), type: q.kind, options: (q.options ?? []).slice(0, 40), required: true })),
         }),
         [],
         userId,

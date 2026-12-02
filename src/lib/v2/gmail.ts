@@ -62,7 +62,10 @@ export class GmailAuthError extends Error {}
 /** Refresh token → short-lived access token. */
 export async function gmailAccessToken(refreshToken: string): Promise<string> {
   const t = await tokenRequest({ refresh_token: refreshToken, grant_type: "refresh_token" });
-  if (t.error === "invalid_grant") throw new GmailAuthError("Google access expired or was removed — click “Connect with Google” again on the Settings page.");
+  if (t.error === "invalid_grant")
+    throw new GmailAuthError(
+      "Google access expired or was removed — click “Connect with Google” again on the Settings page. (If it expires again after about a week, the Google sign-in app is still in “Testing” mode: publish it in Google Cloud Console → OAuth consent screen.)"
+    );
   if (t.error || !t.access_token) throw new Error(`Google token error: ${t.error_description || t.error}`);
   return t.access_token;
 }

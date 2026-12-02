@@ -4,6 +4,7 @@ import { requireUser, serviceClient } from "@/lib/v2/session";
 import { Badge, Button, Card, CompanyMark, Emphasis, EmptyState, Notice, PageHeader, StatStrip, buttonCls } from "@/components/ui";
 import { DeskButton, Icon } from "@/components/sidebar";
 import { RouteDrawer } from "@/components/drawer";
+import { SearchBox } from "@/components/search-box";
 import { customStore, findSimilarAnswer, questionSimilarity, type CustomAnswers, type PendingQuestion } from "@/lib/v2/app-questions";
 import { type AskedQuestion } from "./pending-questions";
 import { ApplicationQuestions, type StuckApplication } from "./application-questions";
@@ -18,13 +19,16 @@ import { AiStatus } from "@/components/ai-status";
 import { StageTrack } from "@/components/stage-track";
 import { aiStatus } from "@/lib/v2/ai-status";
 import { RevealPassword } from "../accounts/reveal";
-import { markApplied, removeTimelineEvent, retryApplication, setApplicationStatus } from "../actions";
+import { checkInboxNow, markApplied, removeTimelineEvent, retryApplication, setApplicationStatus } from "../actions";
+import { PendingButton } from "../jobs/pending-button";
 import { PROGRESSED, SENT, countPipeline, isSent, statusRows } from "@/lib/v2/pipeline";
 import { NEEDS_LABEL, needsKind, type NeedsKind } from "@/lib/v2/needs";
 import { funnel, pct, stateLabel } from "@/lib/v2/overview";
 import { APP_FILTER } from "@/lib/v2/app-filter";
 
 export const dynamic = "force-dynamic";
+// "Check inbox now" reads the inbox inside this page's request.
+export const maxDuration = 60;
 
 const PAGE = 24;
 /** Which statuses each filter tab shows (shared with the bulk "select all" action). */
@@ -48,13 +52,13 @@ function formRows(answers: Record<string, unknown> | null, open: PendingQuestion
   if (saved?.length) {
     const rows = saved.map((r) => ({ ...r, missing: isOpen(r.label) }));
     // Open questions the snapshot doesn't have (e.g. found on a later Workday page) go at the end.
-    for (const q of open) if (!rows.some((r) => r.label === q.label)) rows.push({ label: q.label, kind: q.kind, options: q.options ?? [], answer: "", missing: true, required: true });
+    for (const q of open) if (!rows.some((r) => r.label === q.label)) rows.push({ label: q.label, ...(q.help ? { help: q.help } : {}), kind: q.kind, options: q.options ?? [], answer: "", missing: true, required: true });
     return { rows, inOrder: true };
   }
   const rows: FormRow[] = readable(answers as Record<string, string> | null)
     .filter(([q]) => !isOpen(q))
     .map(([q, a]) => ({ label: q, kind: String(a).length > 90 ? "textarea" : "text", options: [], answer: String(a), missing: false, required: false, fromResume: /^(employment|education) \d+ — /i.test(q) }));
-  for (const q of open) rows.push({ label: q.label, kind: q.kind, options: q.options ?? [], answer: "", missing: true, required: true });
+  for (const q of open) rows.push({ label: q.label, ...(q.help ? { help: q.help } : {}), kind: q.kind, options: q.options ?? [], answer: "", missing: true, required: true });
   return { rows, inOrder: false };
 }
 
@@ -76,29 +80,43 @@ type Row = {
   pending_questions?: PendingQuestion[] | null;
   jobs: { title: string; company_name: string; url: string; job_postings: { posted_at: string | null } | null } | null;
 };
+/** The resume that went out with an application (answers.__resume, saved by the agent when it submits). */
+type SentResume = { path: string; label: string; tailored: boolean; focus: string | null; at?: string };
+
+/** Short resume name from the agent's note ("Ops resume · original · 72% match" → "Ops resume"). */
+function resumeName(focus: string | null | undefined): string | null {
+  if (!focus) return null;
+  const parts = focus.split(" · ");
+  if (parts[0] === "original") return "Your resume";
+  if (parts[0] === "tailored") return "Your resume, tailored";
+  return parts[1] === "tailored" ? `${parts[0]}, tailored` : parts[0];
+}
+
 type Event = { id?: string; application_id: string; kind: string; source: string; detail: string | null; created_at: string; message_id?: string | null };
 
 const ROW_SELECT = "id,status,error,apply_url,submitted_at,created_at,status_updated_at,requested_by,resume_focus,attempts,jobs(title,company_name,url,job_postings(posted_at))";
 
-export default async function ApplicationsPage({ searchParams }: { searchParams: Promise<{ tab?: string; msg?: string; sort?: string; page?: string; why?: string; app?: string }> }) {
+export default async function ApplicationsPage({ searchParams }: { searchParams: Promise<{ tab?: string; msg?: string; sort?: string; page?: string; why?: string; app?: string; q?: string }> }) {
   const { supabase, user } = await requireUser();
   const t = await timeFmt();
   const sp = await searchParams;
   const sort = sp.sort ?? "newest";
   const page = Math.max(1, Number(sp.page) || 1);
+  // Searching YOUR applications (company or job title) — separate from Explore, which searches new jobs.
+  const term = (sp.q ?? "").replace(/[,()%*\\"]/g, " ").replace(/\s+/g, " ").trim().slice(0, 80);
 
   // Counts come from every application (3 small columns), so these numbers match the Overview exactly.
   const [all, { data: lastRun }, { data: prof }, { data: needRows }, { data: logins }, ai] = await Promise.all([
     statusRows(supabase, user.id),
     supabase.from("agent_runs").select("started_at,ended_at,status,summary").eq("user_id", user.id).order("started_at", { ascending: false }).limit(1).maybeSingle(),
-    supabase.from("profiles").select("custom_answers,inbox_email,inbox_host").eq("id", user.id).maybeSingle(),
+    supabase.from("profiles").select("custom_answers,inbox_email,inbox_host,inbox_last_scan_at,inbox_error").eq("id", user.id).maybeSingle(),
     supabase.from("applications").select("id,error,pending_questions,answers,updated_at,jobs(company_name,title)").eq("user_id", user.id).eq("status", "needs_user").order("updated_at", { ascending: false }).limit(500),
     supabase.from("application_accounts").select("id,portal_host,email_used,account_created").eq("user_id", user.id),
     aiStatus(serviceClient()),
   ]);
   const c = countPipeline(all);
   const f = funnel(all);
-  const tab = sp.tab && sp.tab in FILTER ? sp.tab : c.needs > 0 ? "needs" : "all";
+  const tab = sp.tab && sp.tab in FILTER ? sp.tab : term ? "all" : c.needs > 0 ? "needs" : "all";
   const why = (sp.why ?? "") as NeedsKind | "";
 
   // Questions the agent couldn't answer, merged across applications, minus any answered since.
@@ -146,7 +164,8 @@ export default async function ApplicationsPage({ searchParams }: { searchParams:
   // Only the rows on screen are loaded.
   const statuses = FILTER[tab];
   const order = sort === "oldest" ? { col: "created_at", asc: true } : sort === "status" ? { col: "status", asc: true } : { col: "created_at", asc: false };
-  let q = supabase.from("applications").select(ROW_SELECT, { count: "exact" }).eq("user_id", user.id);
+  let q = supabase.from("applications").select(term ? ROW_SELECT.replace("jobs(", "jobs!inner(") : ROW_SELECT, { count: "exact" }).eq("user_id", user.id);
+  if (term) q = q.or(`title.ilike.%${term}%,company_name.ilike.%${term}%`, { referencedTable: "jobs" });
   if (tab === "sent") q = q.or(`submitted_at.not.is.null,status.in.(${SENT.join(",")})`);
   else if (statuses) q = q.in("status", statuses);
   if (tab === "needs" && why) {
@@ -197,7 +216,7 @@ export default async function ApplicationsPage({ searchParams }: { searchParams:
   const running = lastRun?.status === "running";
   const link = (o: Record<string, string | number | undefined>) => {
     const p = new URLSearchParams();
-    const merged: Record<string, string | number | undefined> = { tab, sort, why: why || undefined, page, ...o };
+    const merged: Record<string, string | number | undefined> = { tab, sort, why: why || undefined, q: term || undefined, page, ...o };
     for (const [k, v] of Object.entries(merged)) if (v !== undefined && v !== "" && !(k === "page" && Number(v) === 1) && !(k === "sort" && v === "newest")) p.set(k, String(v));
     return `/applications?${p.toString()}`;
   };
@@ -237,8 +256,45 @@ export default async function ApplicationsPage({ searchParams }: { searchParams:
       />
       <div className="mb-8 mt-3 flex flex-wrap items-center justify-between gap-3">
         <AiStatus data={ai} compact when={t.dateTime} />
-        {dispatchConfigured() && <RunNowButton running={running} />}
+        <div className="flex flex-wrap items-center gap-3">
+          {prof?.inbox_email ? (
+            <form action={checkInboxNow} className="flex items-center gap-2">
+              <span className="text-xs text-[var(--muted)]" title="Interview, screening and rejection emails update your applications">
+                {prof.inbox_error ? "Inbox needs reconnecting" : prof.inbox_last_scan_at ? `Inbox checked ${ago(prof.inbox_last_scan_at) ?? t.dateTime(prof.inbox_last_scan_at)}` : "Inbox not checked yet"}
+              </span>
+              <PendingButton className={`${buttonCls("secondary", "sm")} min-h-[40px]`} pending="Reading your inbox…">
+                Check inbox now
+              </PendingButton>
+            </form>
+          ) : (
+            <Link href="/settings#inbox" className="text-xs underline underline-offset-4">
+              Connect your inbox to track replies
+            </Link>
+          )}
+          {dispatchConfigured() && <RunNowButton running={running} />}
+        </div>
       </div>
+
+      {prof?.inbox_email && prof.inbox_error && (
+        <div className="mb-4" role="alert">
+          <Notice tone="danger">
+            Interview, screening and rejection emails aren’t being read: {prof.inbox_error}{" "}
+            <Link href="/settings#inbox" className="font-semibold underline">
+              Reconnect your inbox →
+            </Link>
+          </Notice>
+        </div>
+      )}
+      {!prof?.inbox_email && c.sent > 0 && (
+        <div className="mb-4">
+          <Notice tone="warning">
+            No inbox connected, so replies from employers (interviews, assessments, rejections) can’t update these applications.{" "}
+            <Link href="/settings#inbox" className="font-semibold underline">
+              Connect your inbox →
+            </Link>
+          </Notice>
+        </div>
+      )}
 
       {sp.msg && (
         <div className="mb-4" role="status">
@@ -268,6 +324,27 @@ export default async function ApplicationsPage({ searchParams }: { searchParams:
           </p>
         </Card>
       )}
+
+      {/* Search your own applications — new jobs are searched in Explore, never mixed in here. */}
+      <div className="mb-4">
+        <SearchBox action="/applications" size="sm" id="app-search" defaultValue={term} clearHref={link({ q: undefined, page: 1, app: undefined })} placeholder="Search your applications — company or job title" label="Search your applications">
+          <input type="hidden" name="tab" value={tab} />
+          {sort !== "newest" && <input type="hidden" name="sort" value={sort} />}
+        </SearchBox>
+        {term && (
+          <p className="mt-2 text-sm text-[var(--muted)]">
+            {filteredCount ?? 0} of your applications match “{term}”{tab !== "all" ? ` in ${tabs.find(([k]) => k === tab)?.[1] ?? "this view"}` : ""}.{" "}
+            {tab !== "all" && (
+              <Link href={link({ tab: "all", why: undefined, page: 1, app: undefined })} className="underline underline-offset-4">
+                Search all applications
+              </Link>
+            )}{" "}
+            <Link href={`/search?q=${encodeURIComponent(term)}`} className="underline underline-offset-4">
+              Looking for new “{term}” jobs instead? →
+            </Link>
+          </p>
+        )}
+      </div>
 
       <div>
         {/* Filter tabs */}
@@ -340,7 +417,7 @@ export default async function ApplicationsPage({ searchParams }: { searchParams:
           </div>
         ) : rows.length === 0 ? (
           <div className="p-6">
-            <EmptyState message="Nothing here right now." />
+            <EmptyState message={term ? `None of your applications match “${term}”${tab !== "all" ? " in this view" : ""}.` : "Nothing here right now."} />
           </div>
         ) : (
           <div className="overflow-x-auto">
@@ -385,7 +462,10 @@ export default async function ApplicationsPage({ searchParams }: { searchParams:
                         <span className="block truncate font-semibold" title={r.jobs?.title}>
                           {r.jobs?.title ?? "Job"}
                         </span>
-                        <span className="block truncate text-[13px] text-[var(--muted)]">{r.jobs?.company_name}</span>
+                        <span className="block truncate text-[13px] text-[var(--muted)]">
+                          {r.jobs?.company_name}
+                          {r.submitted_at && resumeName(r.resume_focus) ? <span title="Resume sent with this application"> · 📄 {resumeName(r.resume_focus)}</span> : null}
+                        </span>
                       </Link>
                     </td>
                     <td className="col-start-3 row-start-1 xl:py-5 xl:pr-3">
@@ -530,6 +610,8 @@ function ApplicationDetail({
 }) {
   const st = stateLabel(r.status);
   const answers = readable(r.answers ?? null);
+  const sent = (r.answers as Record<string, unknown> | null | undefined)?.__resume as SentResume | undefined;
+  const matchNote = (sent?.focus ?? r.resume_focus ?? "").split(" · ").filter((x) => /match|tailored|original/.test(x) || x.includes("%")).join(" · ");
   const posted = ago(r.jobs?.job_postings?.posted_at);
   const url = r.apply_url ?? r.jobs?.url;
   // The email that moved it to this stage (newest first), so an interview can be scheduled in one click.
@@ -592,7 +674,6 @@ function ApplicationDetail({
           {(
             [
               [r.submitted_at ? "Applied" : "Added", r.submitted_at ? t.dateTime(r.submitted_at) : t.date(r.created_at)],
-              ["Resume used", r.resume_focus ?? (r.submitted_at ? "Main resume" : "Chosen when it applies")],
               ["Requested by", r.requested_by === "user" ? "You" : "Agent (auto-submit)"],
               ["Attempts", String(r.attempts ?? 0)],
             ] as [string, string][]
@@ -603,6 +684,24 @@ function ApplicationDetail({
             </div>
           ))}
         </dl>
+
+        <div className="border border-[var(--border)] p-5 text-sm">
+          <p className="kicker">{r.submitted_at ? "Resume sent with this application" : "Resume"}</p>
+          <p className="mt-1 font-semibold">{sent?.label ?? resumeName(r.resume_focus) ?? (r.submitted_at ? "Main resume" : "Picked when the agent applies — the one that fits this job best")}</p>
+          {matchNote && <p className="mt-0.5 text-xs text-[var(--muted)]">{matchNote}</p>}
+          {sent ? (
+            <a href={`/api/resume?app=${r.id}`} target="_blank" rel="noopener noreferrer" className={`${buttonCls("secondary", "sm")} mt-3 min-h-[40px]`}>
+              Open the exact resume sent <Icon name="external" className="h-3.5 w-3.5" />
+            </a>
+          ) : r.submitted_at ? (
+            <p className="mt-1 text-xs text-[var(--muted)]">
+              Sent before the agent kept a copy with each application.{" "}
+              <Link href="/resumes" className="underline underline-offset-4">
+                Your resume library
+              </Link>
+            </p>
+          ) : null}
+        </div>
 
         {r.error && ["needs_user", "queued", "failed"].includes(r.status) && (
           <div>
@@ -623,6 +722,7 @@ function ApplicationDetail({
                     </span>
                   ) : null}
                   {x.label}
+                  {x.help && <span className="mt-0.5 block text-xs text-[var(--muted)]">{x.help}</span>}
                 </li>
               ))}
             </ul>

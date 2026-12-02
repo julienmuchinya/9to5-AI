@@ -103,6 +103,10 @@ export function AppShell({ email, name = "", needs = 0, today = "", children }: 
   const [tab, setTab] = useState<DeskTab>("profile");
   const [seen, setSeen] = useState(false);
   const search = useRef<HTMLInputElement>(null);
+  // Top-bar search: new jobs, or (on the Applications page) the jobs you already applied to.
+  const onApps = pathname.startsWith("/applications");
+  const [scope, setScope] = useState<"jobs" | "apps">(onApps ? "apps" : "jobs");
+  useEffect(() => setScope(onApps ? "apps" : "jobs"), [onApps]);
   const avatar = useRef<HTMLButtonElement>(null);
   const close = useCallback(() => setDrawer(null), []);
   const markSeen = useCallback(() => setSeen(true), []);
@@ -250,8 +254,44 @@ export function AppShell({ email, name = "", needs = 0, today = "", children }: 
             </span>
           </nav>
           <div className="ml-auto flex items-center gap-1.5">
-            <div className="hidden w-[22rem] lg:block">
-              <SearchBox action="/search" size="sm" id="global-search" inputRef={search} placeholder="Search any job  (⌘ K)" label="Search jobs" />
+            <div className="hidden w-[26rem] items-center gap-1.5 lg:flex">
+              {/* Two different searches: new jobs (Explore) or the jobs you already applied to (Applications). */}
+              <div role="radiogroup" aria-label="What to search" className="flex shrink-0 rounded-sm border border-[var(--border-strong)] text-[11px]">
+                {(
+                  [
+                    ["jobs", "Jobs"],
+                    ["apps", "Applied"],
+                  ] as const
+                ).map(([k, l]) => (
+                  <button
+                    key={k}
+                    type="button"
+                    role="radio"
+                    aria-checked={scope === k}
+                    onClick={() => {
+                      setScope(k);
+                      setTimeout(() => search.current?.focus(), 0);
+                    }}
+                    title={k === "jobs" ? "Search new jobs to apply to" : "Search the jobs you already applied to"}
+                    className={`h-10 px-2.5 ${scope === k ? "bg-[var(--accent)] font-semibold text-white" : "text-[var(--muted)] hover:text-[var(--foreground)]"}`}
+                  >
+                    {l}
+                  </button>
+                ))}
+              </div>
+              <div className="min-w-0 flex-1">
+                <SearchBox
+                  key={scope}
+                  action={scope === "apps" ? "/applications" : "/search"}
+                  size="sm"
+                  id="global-search"
+                  inputRef={search}
+                  placeholder={scope === "apps" ? "Search your applications  (⌘ K)" : "Search new jobs  (⌘ K)"}
+                  label={scope === "apps" ? "Search your applications" : "Search new jobs"}
+                >
+                  {scope === "apps" && <input type="hidden" name="tab" value="all" />}
+                </SearchBox>
+              </div>
             </div>
             <Link href="/search" className="grid h-11 w-11 place-items-center rounded-sm hover:bg-[var(--hover)] lg:hidden" aria-label="Search jobs">
               <Icon name="search" className="h-5 w-5" />

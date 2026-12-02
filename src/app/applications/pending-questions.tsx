@@ -94,6 +94,7 @@ export function PendingQuestions({
                   className="block text-sm font-medium"
                 >
                   {q.label}
+                  {q.help && <span className="mt-1 block whitespace-pre-line text-xs font-normal leading-relaxed text-[var(--muted)]">{q.help}</span>}
                 </label>
                 <p className="mb-2 mt-0.5 text-xs text-[var(--muted)]">
                   Asked by {q.companies.slice(0, 4).join(", ")}

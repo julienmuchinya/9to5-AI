@@ -30,7 +30,7 @@ type SP = { q?: string; show?: string; minpay?: string; loc?: string; pick?: str
 
 /** Search: every job in any field, from job sites and employers, not only the agent's matches. */
 export default async function SearchPage({ searchParams }: { searchParams: Promise<SP> }) {
-  await requireUser();
+  const { supabase, user } = await requireUser();
   const sp = await searchParams;
   const term = (sp.q ?? "").replace(/[,()%*]/g, " ").replace(/\s+/g, " ").trim().slice(0, 100);
   const show = SHOW.some(([k]) => k === sp.show) ? (sp.show ?? "") : "";
@@ -45,6 +45,10 @@ export default async function SearchPage({ searchParams }: { searchParams: Promi
     const s = p.toString();
     return `/search${s ? `?${s}` : ""}`;
   };
+  // Your own applications that match: pointed to separately, never mixed into the new-job results.
+  const { count: appliedMatches } = term
+    ? await supabase.from("applications").select("id, jobs!inner(title)", { count: "exact", head: true }).eq("user_id", user.id).or(`title.ilike.%${term}%,company_name.ilike.%${term}%`, { referencedTable: "jobs" })
+    : { count: 0 };
   const chip = (on: boolean) =>
     `inline-flex min-h-[40px] shrink-0 items-center rounded-full border px-4 text-sm transition ${on ? "border-[var(--accent)] bg-[var(--accent)] text-white" : "border-[var(--border-strong)] bg-[var(--card)] hover:border-[var(--foreground)]"}`;
 
@@ -70,6 +74,15 @@ export default async function SearchPage({ searchParams }: { searchParams: Promi
         {minpay && <input type="hidden" name="minpay" value={minpay} />}
         {loc && <input type="hidden" name="loc" value={loc} />}
       </SearchBox>
+
+      {term && (appliedMatches ?? 0) > 0 && (
+        <p className="mt-3 text-sm text-[var(--muted)]">
+          Searching new jobs.{" "}
+          <Link href={`/applications?tab=all&q=${encodeURIComponent(term)}`} className="font-semibold text-[var(--foreground)] underline underline-offset-4">
+            {appliedMatches} of your applications match “{term}” — see them in Applications →
+          </Link>
+        </p>
+      )}
 
       <div className="mt-5 flex flex-wrap items-center gap-2">
         {SHOW.map(([k, l]) => (

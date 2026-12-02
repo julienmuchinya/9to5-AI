@@ -91,6 +91,7 @@ function Row({ r, i }: { r: FormRow; i: number }) {
           <span className="mr-1.5 text-xs tabular-nums text-[var(--muted)]">{i + 1}.</span>
           {r.label}
           {r.required && <span className="text-[var(--muted)]"> *</span>}
+          {r.help && <span className="mt-1 block whitespace-pre-line text-xs font-normal leading-relaxed text-[var(--muted)]">{r.help}</span>}
         </label>
         {r.missing ? (
           <span className="shrink-0 rounded bg-amber-400/20 px-1.5 py-0.5 text-[11px] font-semibold text-amber-300">Needs you</span>

@@ -308,6 +308,8 @@ export function rememberAnswers(memory: AppAnswers, learned: { label: string; an
 export interface PendingQuestion {
   key: string;
   label: string;
+  /** The rest of the question beyond its label: the description / instructions the form shows with it. */
+  help?: string;
   kind: string;
   options: string[];
   required: boolean;
@@ -325,6 +327,8 @@ export interface PendingQuestion {
  */
 export interface FormRow {
   label: string;
+  /** The rest of the question beyond its label: the description / instructions the form shows with it. */
+  help?: string;
   kind: string;
   options: string[];
   /** What the agent filled in ("" when it couldn't). */

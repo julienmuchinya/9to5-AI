@@ -827,6 +827,7 @@ export async function applyWorkday(page: Page, db: SupabaseClient, opts: ApplyOp
           const pending: PendingQuestion[] = missing.map((m) => ({
             key: memoryKey(m.label || m.id),
             label: m.label || "(unlabelled question)",
+            ...(m.help ? { help: m.help } : {}),
             kind: m.kind,
             options: m.kind === "checkbox" ? ["Yes", "No"] : m.options.slice(0, 60),
             required: true,

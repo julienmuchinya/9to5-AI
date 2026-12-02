@@ -101,7 +101,7 @@ export function formSnapshot(fields: Field[], answerOf: (f: Field) => string | u
     seen.add(k);
     const raw = answerOf(f) ?? "";
     const answer = raw.startsWith("__") ? "" : raw.split(ALT)[0];
-    rows.push({ label: f.label.slice(0, 700), kind: f.kind, options: (f.kind === "checkbox" ? ["Yes", "No"] : f.options).slice(0, 60), answer, missing: isMissing(f), required: f.required, ...(f.section ? { fromResume: true } : {}) });
+    rows.push({ label: f.label.slice(0, 700), ...(f.help ? { help: f.help } : {}), kind: f.kind, options: (f.kind === "checkbox" ? ["Yes", "No"] : f.options).slice(0, 60), answer, missing: isMissing(f), required: f.required, ...(f.section ? { fromResume: true } : {}) });
   }
   return rows.slice(0, 120);
 }
@@ -163,6 +163,8 @@ export interface Field {
   /** Repeating resume blocks (Greenhouse "Employment" / "Education"): which block, 0-based. */
   section?: "employment" | "education";
   index?: number;
+  /** The rest of the question beyond its label: the description / instructions shown with it. */
+  help?: string;
 }
 
 const STAND_OUT = /(why (do you|are you|this|our|us)|cover letter|anything else|additional (information|comments)|tell us|what (excites|interests)|interest(ed)? in)/i;
@@ -430,6 +432,53 @@ export async function collectFields(page: Page): Promise<Field[]> {
       f.section = section;
       f.index = index;
       f.label = `${section === "employment" ? "Employment" : "Education"} ${index + 1} — ${f.label}`;
+    }
+    // The rest of each question: description / instructions / help text shown with it ("Please describe…",
+    // "Include dates and…", Workday's rich-text paragraphs), which a short <label> leaves out. Taken from inside the
+    // question's own box only — the smallest container that holds no other question's controls.
+    const HELP =
+      "[class*=description i], [class*=help i], [class*=hint i], [class*=instruction i], [class*=subtitle i], [class*=sublabel i], [class*=caption i], [class*=question-text i], [class*=questionText i], [data-automation-id*=richText i], [data-automation-id*=helpText i], [data-automation-id*=description i], p, small, h3, h4, h5";
+    const NOT_HELP = /(error|invalid|counter|char(acter)?s? (left|remaining)|validation)/i;
+    for (const f of out) {
+      if (f.kind === "file" || f.section) continue;
+      const els = Array.from(document.querySelectorAll(`[data-9to5="${f.id}"], [data-9to5^="${f.id}_"]`));
+      const el = els[0];
+      if (!el) continue;
+      const mine = (c: Element) => els.includes(c) || els.some((x) => x.contains(c) || c.contains(x));
+      let box: Element | null = null;
+      for (let a: Element | null = el.parentElement, d = 0; a && d < 6 && a.tagName !== "FORM" && a.tagName !== "BODY"; a = a.parentElement, d++) {
+        if (Array.from(a.querySelectorAll(CONTROL)).some((c) => !mine(c) && (c as HTMLInputElement).type !== "hidden" && visible(c))) break;
+        box = a;
+      }
+      const parts: string[] = [];
+      const label = f.label.toLowerCase();
+      const optionText = new Set(f.options.map((o) => o.toLowerCase()));
+      const add = (raw: string) => {
+        let t = clean(raw);
+        // A wrapper that starts with the label: keep only what follows it (the same words inside a sentence stay).
+        if (label.length > 8 && t.toLowerCase().startsWith(label)) t = clean(t.slice(label.length));
+        t = t.replace(/^[*✱\s]+|[*✱\s]+$/g, "");
+        if (t.length < 3 || /^(required|optional|\(required\)|\(optional\))$/i.test(t) || optionText.has(t.toLowerCase())) return;
+        const lt = t.toLowerCase();
+        if (label.includes(lt) || parts.some((p) => p.toLowerCase().includes(lt))) return;
+        for (let i = parts.length - 1; i >= 0; i--) if (lt.includes(parts[i].toLowerCase())) parts.splice(i, 1);
+        parts.push(t);
+      };
+      const described = el.getAttribute("aria-describedby");
+      if (described)
+        for (const id of described.split(/\s+/)) {
+          const n = document.getElementById(id);
+          if (n && !NOT_HELP.test(`${n.id} ${n.className}`)) add(textOf(n));
+        }
+      if (box)
+        for (const n of Array.from(box.querySelectorAll(HELP))) {
+          if (n.querySelector(CONTROL) || n.closest("label, legend") || NOT_HELP.test(String((n as HTMLElement).className ?? "")) || !shownBox(n)) continue;
+          // Choice text sits in labels; skip anything that is (inside) one of this question's own option labels.
+          if (els.some((x) => x.id && n.closest(`label[for="${CSS.escape(x.id)}"]`))) continue;
+          add(textOf(n));
+        }
+      const help = clean(parts.join(" ")).slice(0, 1500);
+      if (help) f.help = help;
     }
     return out;
   });
@@ -1194,7 +1243,7 @@ export async function answerFields(
             company: opts.company,
             facts,
             strict,
-            questions: list.map((f) => ({ id: f.id, question: f.label, type: f.kind, options: f.options.slice(0, 40), required: f.required })),
+            questions: list.map((f) => ({ id: f.id, question: f.label, ...(f.help ? { details: f.help.slice(0, 600) } : {}), type: f.kind, options: f.options.slice(0, 40), required: f.required })),
           }),
           [],
           opts.userId,
@@ -1334,6 +1383,7 @@ async function fillAndSubmit(
       const pending: PendingQuestion[] = missing.map((m) => ({
         key: memoryKey(m.label || m.id),
         label: m.label || "(unlabelled question)",
+        ...(m.help ? { help: m.help } : {}),
         kind: m.kind,
         options: m.kind === "checkbox" ? ["Yes", "No"] : m.options.slice(0, 60),
         required: true,
@@ -1565,6 +1615,7 @@ export function questionsFor(labels: string[], fields: Field[]): PendingQuestion
     out.push({
       key: memoryKey(f?.label ?? raw),
       label: f?.label ?? raw,
+      ...(f?.help ? { help: f.help } : {}),
       kind: f?.kind ?? "text",
       options: f ? (f.kind === "checkbox" ? ["Yes", "No"] : f.options.slice(0, 60)) : [],
       required: true,

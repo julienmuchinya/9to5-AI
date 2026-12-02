@@ -33,10 +33,18 @@ export function nextStatus(current: string, incoming: Stage): string {
 const RULES: { stage: Stage; re: RegExp }[] = [
   {
     // A bare "unfortunately" isn't a rejection ("Unfortunately we can't reply to every applicant individually").
+    // Phrasings taken from real rejection emails: "decided to move forward with another candidate", "won't be
+    // proceeding with your application", "you have not been chosen to move forward", "decided not to move forward".
     stage: "rejected",
-    re: /(regret to inform|unfortunately,? (we|after|the|your|at this time)[^.]{0,120}(not|other candidates|another candidate|filled|won.t|will not)|not (be )?(moving|move) forward with (you|your)|decided (not )?to (move|pursue|proceed) (forward )?with other|pursue other candidates|no longer (being )?considered|position has been filled|will not be proceeding|(have|were|was) not (been )?selected|other applicants whose|not (to )?(move|proceed) forward with your)/i,
+    re: /(regret to inform|unfortunately,? (we|after|the|your|you|at this time|this time)[^.]{0,120}(not|other candidates|another candidate|other applicants|filled|won.t|will not|unable)|not (be )?(moving|move|progressing|progress) forward with (you|your)|(decided|chosen|elected|opted|choose|going|plan|planning) (not )?to (move|go|proceed|pursue|continue)( forward)? with (other|another|a different|different|the other|candidates|applicants|someone)|pursue other candidates|no longer (being )?(considered|under consideration)|position has been filled|(filled|closed) the (position|role)|(won.t|will not|wouldn.t|would not|are not|aren.t|not) (be )?(moving|proceeding|progressing|continuing) (forward )?with (you|your)|(won.t|will not) be (proceeding|progressing|moving forward)|(have|has|were|was|are|is) not (been )?(selected|chosen|shortlisted|successful)|not (been )?(chosen|selected) to (move|proceed|advance|continue)|other applicants whose|decided not to (move|proceed|pursue|continue|advance|progress)|not (to )?(move|proceed) forward with your|unable to (offer you|move forward|proceed with your)|gone (in|with) a different direction|application (was|has been|is) unsuccessful|been unsuccessful)/i,
   },
   { stage: "offer", re: /(pleased to (extend|offer)|offer letter|we('d| would) like to offer you|job offer)/i },
+  {
+    // An AI / one-way recorded interview is a first filter (screening), not an interview with the team —
+    // checked before the interview rule so "AI interview with micro1" isn't read as a real interview.
+    stage: "screening",
+    re: /(\bai[- ]?(powered )?interview|one-way (video )?interview|recorded (video )?interview|asynchronous (video )?interview|on-demand interview|pre-recorded interview|hirevue|spark ?hire|myinterview|\bwillo\b)/i,
+  },
   {
     // Real interviews with the team: onsite / virtual onsite / technical or final rounds.
     stage: "interview",
@@ -45,10 +53,13 @@ const RULES: { stage: Stage; re: RegExp }[] = [
   {
     // First filter: recruiter / phone screen, online assessment, coding test, recorded video.
     stage: "screening",
-    re: /(phone screen|recruiter (call|screen|chat)|screening (call|interview)|initial (call|conversation|chat)|intro(ductory)? call|online assessment|coding (challenge|assessment|test)|technical (screen|assessment)|take-?home|hirevue|codesignal|hackerrank|codility|karat|schedule (a |your )?(call|chat|time)|(set up|arrange|book) (a |an )?(quick |brief |short )?(call|chat|phone)|availability for (an? )?(call|chat)|(are you|you are|you.re) available for (an? )?(quick )?(call|chat|phone))/i,
+    re: /(phone screen|recruiter (call|screen|chat)|screening (call|interview)|initial (call|conversation|chat)|intro(ductory)? call|online assessment|coding (challenge|assessment|test)|technical (screen|assessment)|take-?home|hirevue|codesignal|hackerrank|codility|karat|(pre-?employment|skills?|online|required|pending|personality|aptitude|cognitive|job|candidate) assessments?|assessments?(\(s\))? (required|invitation|invite|link|request)|(complete|take|finish|start|begin) (an?|the|your|this)? ?(short |brief |quick |online |pre-?employment |required |next )?(assessment|questionnaire|test)s?|link to (the |your )?(assessment|test)|shl\.com|talentcentral|criteria ?corp|pymetrics|harver|vervoe|testgorilla|wonderlic|schedule (a |your )?(call|chat|time)|(set up|arrange|book) (a |an )?(quick |brief |short )?(call|chat|phone)|availability for (an? )?(call|chat)|(are you|you are|you.re) available for (an? )?(quick )?(call|chat|phone))/i,
   },
   { stage: "under_review", re: /(under (review|consideration)|reviewing your (application|profile)|moved to the next (step|stage)|shortlisted)/i },
-  { stage: "received", re: /(thank(s| you) for (applying|your application|your interest)|we('ve| have) received your application|received your application|application (has been )?(received|submitted)|application confirmation|we('ve| have) got (it|your)|application [^.\n]{0,120}\bis underway)/i },
+  {
+    stage: "received",
+    re: /(thank(s| you) for (applying|your application|your interest|(expressing|showing) (your )?interest|submitting your application)|we('ve| have) received your application|received your application|application (has been )?(received|submitted)|application for [^.\n]{0,160}\b(has been|was) (received|submitted)|successfully (submitted|applied)|application confirmation|we('ve| have) got (it|your)|application [^.\n]{0,120}\bis underway)/i,
+  },
 ];
 
 /** Job boards, alerts and newsletters: they mention companies and "interview" but say nothing about YOUR application. */
@@ -66,7 +77,16 @@ const HYPOTHETICAL =
 
 /** Proof of an actual invitation: a booking link or a direct ask for your time. */
 const REAL_INVITE =
-  /(calendly\.com|goodtime\.io|cal\.com\/|greenhouse\.io\/.*schedul|schedul(e|ing)\.(greenhouse|lever|ashby)|modernhire|select (a|your) (time|slot)|book (a|your) (time|slot)|pick (a|your) time|your availability|let (us|me) know (your|when you.re) availab|(would|we.d) (like|love) to (invite|schedule|set up|speak|chat|talk|meet)|invite you to|invitation to (interview|speak|chat)|please (complete|take) (the|this|your|our) (assessment|challenge|test)|has been scheduled|is (scheduled|confirmed) for|interview (is )?(confirmed|scheduled)|(are you|you are|you're) available (for|on|to|this|next)|available (for|on) (a |an )?(call|chat|interview|conversation))/i;
+  /(calendly\.com|goodtime\.io|cal\.com\/|greenhouse\.io\/.*schedul|schedul(e|ing)\.(greenhouse|lever|ashby)|modernhire|select (a|your) (time|slot)|book (a|your) (time|slot)|pick (a|your) time|your availability|let (us|me) know (your|when you.re) availab|(would|we.d) (like|love) to (invite|schedule|set up|speak|chat|talk|meet)|invite you to|invitation to (interview|speak|chat)|please (complete|take) (the|this|your|our) (assessment|challenge|test)|has been scheduled|is (scheduled|confirmed) for|interview (is )?(confirmed|scheduled)|(are you|you are|you're) available (for|on|to|this|next)|available (for|on) (a |an )?(call|chat|interview|conversation)|(must|need to|needs to|required to|asked to|please|invited to) (complete|take|finish|start|begin)|next step[^.\n]{0,80}\b(is to |you )?(complete|take|finish|start)|link to (the |your )?(assessment|interview|test)|(assessment|interview|test) link|(start|begin|take) the (assessment|interview|test)|review assessment|complete (it|them) by|(must|need to) be completed (by|within))/i;
+
+/**
+ * For rejections, only sentences that put a condition on what follows are set aside ("If you're not selected, …"),
+ * plus the "we can't reply to everyone" boilerplate. The general filters also drop "candidates whose …", which is
+ * how the most common rejection is worded ("we've decided to move forward with other candidates whose …").
+ */
+const CONDITION_LEAD =
+  /((?<!\b(?:know|see|check|wonder|wondering|ask|asking|confirm|tell us|tell me)\s)\bif\b|\bonce (?:we|we've|we have|our|your|the|you|you've)\b|\bshould (?:we|you|your|there|it)\b|\bin the event\b|\bwhenever\b|\bprovided (?:that )?(?:you|your|we)\b)/i;
+const NOT_ABOUT_YOU = /(unable to (respond|reply)|(every|each|all) (applicant|candidate|application)s?\b|due to the (high |large )?volume|only (those|candidates|applicants)|selected (candidates|applicants)|shortlisted candidates|we('ll| will) (keep|retain) your)/i;
 
 const STRONG_HYPOTHETICAL =
   /(\bif (you are |you're |you have been )?(selected|chosen|shortlisted|qualified|a (good |strong )?(fit|match))|\bif your (background|experience|skills|qualifications|profile|application)|\bshould (you|your) (be|background|experience|skills|qualifications|profile|application)|\bin the event\b|\bselected (candidates|applicants)\b|\bshortlisted candidates\b|\bonly (those|candidates)\b|\bmay (be )?(contact|invite)|\bmight\b)/i;
@@ -87,11 +107,13 @@ export function classifyEmail(subject: string, body: string, from = ""): Stage |
   if (ALERT_SUBJECT.test(subject)) return null;
   // Keep only sentences that state a fact about this application.
   // "Let us know if you're available Tuesday" has an "if" but is a real invite; "if selected, we'll invite you" isn't.
-  const facts = sentences(`${subject}\n${body}`.slice(0, 6000)).filter((x) => !STRONG_HYPOTHETICAL.test(x) && !CONDITION.test(x) && (!HYPOTHETICAL.test(x) || REAL_INVITE.test(x)));
+  const all = sentences(`${subject}\n${body}`.slice(0, 6000));
+  const facts = all.filter((x) => !STRONG_HYPOTHETICAL.test(x) && !CONDITION.test(x) && (!HYPOTHETICAL.test(x) || REAL_INVITE.test(x)));
   const text = facts.join("\n");
+  const rejectText = all.filter((x) => !CONDITION_LEAD.test(x) && !NOT_ABOUT_YOU.test(x)).join("\n");
   const confirmation = RULES[RULES.length - 1].re.test(`${subject}\n${body.slice(0, 800)}`);
   for (const r of RULES) {
-    if (!r.re.test(text)) continue;
+    if (!r.re.test(r.stage === "rejected" ? rejectText : text)) continue;
     // A confirmation email only moves past "received" when it really invites you (a booking link, an ask for your time).
     if (confirmation && (r.stage === "interview" || r.stage === "screening") && !REAL_INVITE.test(text)) return "received";
     if (confirmation && r.stage === "under_review") return "received";
@@ -129,7 +151,23 @@ export function emailMentionsCompany(company: string, from: string, subject: str
   const fromN = from.toLowerCase();
   if (squashed.length >= 3 && fromN.replace(/[^a-z0-9]/g, "").includes(squashed)) return true;
   if (` ${norm(subject)} `.includes(` ${c} `)) return true;
-  return ATS_SENDER.test(fromN) && ` ${norm(body.slice(0, 3000))} `.includes(` ${c} `);
+  const inBody = ` ${norm(body.slice(0, 3000))} `.includes(` ${c} `);
+  // The company's own mail domain, abbreviated ("alliancetg.com" for Alliance Technical Group, "p66.com" for
+  // Phillips 66), and the body names the company.
+  return inBody && (ATS_SENDER.test(fromN) || senderLooksLike(c, fromN));
+}
+
+/** Is the sender's domain an abbreviation of the company name? ("alliancetg" ← "alliance technical", "p66" ← "phillips 66") */
+function senderLooksLike(company: string, from: string): boolean {
+  const domain = (from.match(/@([a-z0-9.-]+)/)?.[1] ?? "").split(".");
+  // The registrable name: "careers.alliancetg.com" → "alliancetg", "mail.p66.co.uk" → "p66".
+  const label = domain.length >= 2 ? domain[domain.length - (/^(co|com|org|net|ac)$/.test(domain[domain.length - 2]) && domain.length >= 3 ? 3 : 2)] : "";
+  if (!label || label.length < 2) return false;
+  const words = company.split(" ").filter(Boolean);
+  if (!words.length) return false;
+  if (words[0].length >= 4 && label.startsWith(words[0])) return true;
+  const initials = words.map((w) => (/^\d+$/.test(w) ? w : w[0])).join("");
+  return initials.length >= 2 && label === initials;
 }
 
 /** How many words of the job title appear in the email (picks the right application when a company has several). */
